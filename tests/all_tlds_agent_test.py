@@ -4,6 +4,7 @@ import json
 import pathlib
 
 import dns.resolver
+import pytest
 from ostorlab.agent import definitions as agent_definitions
 from ostorlab.agent.message import message
 from ostorlab.runtimes import definitions as runtime_definitions
@@ -307,3 +308,40 @@ def testAgentAllTldsAgent_whenDnsResolversArgGiven_queriesThem(
 
     resolver = resolve_mock.call_args.args[0]
     assert resolver.nameservers == ["10.0.0.53"]
+
+
+def testRegistrationChecker_whenSuffixHasSeveralLabels_probesARandomNameUnderTheFullSuffix(
+    mocker: plugin.MockerFixture,
+):
+    """The wildcard probe asks about a random name under the whole suffix, not its last label."""
+    resolve_mock = mocker.patch(
+        "dns.resolver.Resolver.resolve", return_value=mocker.MagicMock()
+    )
+    checker = all_tlds_agent_module.RegistrationChecker(nameservers=["8.8.8.8"])
+
+    checker.is_registered("somedomain.co.uk")
+
+    probe = resolve_mock.call_args_list[1].kwargs
+    label, suffix = probe["qname"].split(".", 1)
+    assert probe["rdtype"] == "NS"
+    assert suffix == "co.uk"
+    assert label != "somedomain"
+
+
+def testRegistrationChecker_whenWildcardProbeFails_logsTheVariantItKeeps(
+    mocker: plugin.MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    """A failed probe is logged against the variant it keeps, not only the random name."""
+
+    def _resolve(qname: str, rdtype: str) -> object:
+        if qname == "somedomain.ngo.za":
+            return mocker.MagicMock()
+        raise dns.resolver.LifetimeTimeout()
+
+    mocker.patch("dns.resolver.Resolver.resolve", side_effect=_resolve)
+    checker = all_tlds_agent_module.RegistrationChecker(nameservers=["8.8.8.8"])
+
+    is_registered = checker.is_registered("somedomain.ngo.za")
+
+    assert is_registered is True
+    assert "keeping somedomain.ngo.za" in caplog.text

@@ -93,7 +93,11 @@ class AllTldsAgent(agent.Agent, agent_persist_mixin.AgentPersistMixin):
             self.emit("v3.asset.domain_name", {"name": domain_name})
 
 
+@enum.unique
 class _NsState(enum.Enum):
+    """Outcome of an NS query: MISSING is NXDOMAIN, NO_NS an answer without NS records,
+    HAS_NS a delegated name, UNKNOWN a failed query."""
+
     MISSING = enum.auto()
     NO_NS = enum.auto()
     HAS_NS = enum.auto()
@@ -125,28 +129,31 @@ class RegistrationChecker:
         Returns:
             False if the domain is not registered, True otherwise.
         """
-        name_state = self._ns_state(domain_name)
+        name_state = self._ns_state(domain_name, variant=domain_name)
         if name_state is _NsState.MISSING:
             return False
         if name_state is _NsState.UNKNOWN:
             return True
         suffix = domain_name.split(".", 1)[1]
-        random_name_state = self._ns_state(f"{uuid.uuid4().hex}.{suffix}")
+        random_name_state = self._ns_state(
+            f"{uuid.uuid4().hex}.{suffix}", variant=domain_name
+        )
         if random_name_state in (_NsState.MISSING, _NsState.UNKNOWN):
             return True
         return name_state is _NsState.HAS_NS and random_name_state is _NsState.NO_NS
 
-    def _ns_state(self, domain_name: str) -> _NsState:
+    def _ns_state(self, qname: str, variant: str) -> _NsState:
         try:
-            self._resolver.resolve(qname=domain_name, rdtype="NS")
+            self._resolver.resolve(qname=qname, rdtype="NS")
         except dns_resolver.NXDOMAIN:
             return _NsState.MISSING
         except dns_resolver.NoAnswer:
             return _NsState.NO_NS
         except dns_exception.DNSException as e:
             logger.warning(
-                "could not check the registration of %s, keeping it: %s",
-                domain_name,
+                "NS query for %s failed, keeping %s: %s",
+                qname,
+                variant,
                 e,
             )
             return _NsState.UNKNOWN

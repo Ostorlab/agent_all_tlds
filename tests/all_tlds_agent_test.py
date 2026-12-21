@@ -4,6 +4,7 @@ import json
 import pathlib
 
 import dns.resolver
+import dns.rrset
 import pytest
 from ostorlab.agent import definitions as agent_definitions
 from ostorlab.agent.message import message
@@ -183,7 +184,10 @@ def testAgentAllTldsAgent_whenTldAnswersAnyNameWithNsRecords_emitsNothing(
     all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
 ):
     """NS records that a random name also gets do not prove a registration."""
-    mocker.patch("dns.resolver.Resolver.resolve", return_value=mocker.MagicMock())
+    mocker.patch(
+        "dns.resolver.Resolver.resolve",
+        return_value=dns.rrset.from_text("any.", 300, "IN", "NS", "ns1.wildcard."),
+    )
     msg = message.Message.from_data(
         selector="v3.asset.domain_name", data={"name": "somedomain.com"}
     )
@@ -191,6 +195,28 @@ def testAgentAllTldsAgent_whenTldAnswersAnyNameWithNsRecords_emitsNothing(
     all_tlds_agent.process(msg)
 
     assert len(agent_mock) == 0
+
+
+def testAgentAllTldsAgent_whenVariantHasOtherNsThanWildcardDelegation_emitsIt(
+    all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
+):
+    """A variant delegated to its own nameservers stands out from the wildcard delegation."""
+
+    def _resolve(qname: str, rdtype: str) -> object:
+        if qname == "somedomain.co":
+            return dns.rrset.from_text(qname, 300, "IN", "NS", "ns1.somedomain.net.")
+        if qname.endswith(".co"):
+            return dns.rrset.from_text(qname, 300, "IN", "NS", "ns1.wildcard.")
+        raise dns.resolver.NXDOMAIN()
+
+    mocker.patch("dns.resolver.Resolver.resolve", side_effect=_resolve)
+    msg = message.Message.from_data(
+        selector="v3.asset.domain_name", data={"name": "somedomain.com"}
+    )
+
+    all_tlds_agent.process(msg)
+
+    assert [a.data.get("name") for a in agent_mock] == ["somedomain.co"]
 
 
 def testAgentAllTldsAgent_whenVariantHasNsRecordsOnWildcardTld_emitsIt(

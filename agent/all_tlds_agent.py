@@ -121,7 +121,7 @@ class RegistrationChecker:
         """Return False when DNS says the domain does not exist, or cannot tell it from a random name.
 
         A TLD that answers for a random name makes every variant look registered: there, only a variant
-        whose answer differs from the random name's (NS records or not) is registered.
+        whose answer differs from the random name's (NS records or not, or other NS targets) is registered.
 
         Args:
             domain_name: Domain name to check.
@@ -129,26 +129,26 @@ class RegistrationChecker:
         Returns:
             False if the domain is not registered, True otherwise.
         """
-        name_state = self._ns_state(domain_name, variant=domain_name)
+        name_state, name_targets = self._ns_answer(domain_name, variant=domain_name)
         if name_state is _NsState.MISSING:
             return False
         if name_state is _NsState.UNKNOWN:
             return True
         suffix = domain_name.split(".", 1)[1]
-        random_name_state = self._ns_state(
+        random_name_state, random_name_targets = self._ns_answer(
             f"{uuid.uuid4().hex}.{suffix}", variant=domain_name
         )
         if random_name_state in (_NsState.MISSING, _NsState.UNKNOWN):
             return True
-        return name_state is not random_name_state
+        return (name_state, name_targets) != (random_name_state, random_name_targets)
 
-    def _ns_state(self, qname: str, variant: str) -> _NsState:
+    def _ns_answer(self, qname: str, variant: str) -> tuple[_NsState, frozenset[str]]:
         try:
-            self._resolver.resolve(qname=qname, rdtype="NS")
+            answer = self._resolver.resolve(qname=qname, rdtype="NS")
         except dns_resolver.NXDOMAIN:
-            return _NsState.MISSING
+            return _NsState.MISSING, frozenset()
         except dns_resolver.NoAnswer:
-            return _NsState.NO_NS
+            return _NsState.NO_NS, frozenset()
         except dns_exception.DNSException as e:
             logger.warning(
                 "NS query for %s failed, keeping %s: %s",
@@ -156,8 +156,8 @@ class RegistrationChecker:
                 variant,
                 e,
             )
-            return _NsState.UNKNOWN
-        return _NsState.HAS_NS
+            return _NsState.UNKNOWN, frozenset()
+        return _NsState.HAS_NS, frozenset(str(rdata.target).lower() for rdata in answer)
 
 
 def _generate_tlds(tlds) -> Iterator[str]:

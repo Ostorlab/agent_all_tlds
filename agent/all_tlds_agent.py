@@ -1,6 +1,8 @@
 """All TLDs agent implementation"""
 
+import enum
 import logging
+import uuid
 from collections.abc import Iterator
 from concurrent import futures
 
@@ -91,6 +93,13 @@ class AllTldsAgent(agent.Agent, agent_persist_mixin.AgentPersistMixin):
             self.emit("v3.asset.domain_name", {"name": domain_name})
 
 
+class _NsState(enum.Enum):
+    MISSING = enum.auto()
+    NO_NS = enum.auto()
+    HAS_NS = enum.auto()
+    UNKNOWN = enum.auto()
+
+
 class RegistrationChecker:
     """Checks in DNS whether a domain name is registered."""
 
@@ -105,28 +114,43 @@ class RegistrationChecker:
         self._resolver.lifetime = DNS_QUERY_TIMEOUT_SECONDS
 
     def is_registered(self, domain_name: str) -> bool:
-        """Return False only when DNS says the domain does not exist (NXDOMAIN).
+        """Return False when DNS says the domain does not exist, or cannot tell it from a random name.
+
+        A TLD that answers for a random name makes every variant look registered: there, only a variant
+        with NS records of its own, that the random name does not get, is registered.
 
         Args:
             domain_name: Domain name to check.
 
         Returns:
-            False if the domain does not exist, True otherwise.
+            False if the domain is not registered, True otherwise.
         """
+        name_state = self._ns_state(domain_name)
+        if name_state is _NsState.MISSING:
+            return False
+        if name_state is _NsState.UNKNOWN:
+            return True
+        suffix = domain_name.split(".", 1)[1]
+        random_name_state = self._ns_state(f"{uuid.uuid4().hex}.{suffix}")
+        if random_name_state in (_NsState.MISSING, _NsState.UNKNOWN):
+            return True
+        return name_state is _NsState.HAS_NS and random_name_state is _NsState.NO_NS
+
+    def _ns_state(self, domain_name: str) -> _NsState:
         try:
             self._resolver.resolve(qname=domain_name, rdtype="NS")
         except dns_resolver.NXDOMAIN:
-            return False
+            return _NsState.MISSING
         except dns_resolver.NoAnswer:
-            return True
+            return _NsState.NO_NS
         except dns_exception.DNSException as e:
             logger.warning(
                 "could not check the registration of %s, keeping it: %s",
                 domain_name,
                 e,
             )
-            return True
-        return True
+            return _NsState.UNKNOWN
+        return _NsState.HAS_NS
 
 
 def _generate_tlds(tlds) -> Iterator[str]:

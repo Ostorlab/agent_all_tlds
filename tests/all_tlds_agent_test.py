@@ -13,11 +13,27 @@ from pytest_mock import plugin
 from agent import all_tlds_agent as all_tlds_agent_module
 
 
+def _answer_only_variants(result: object):
+    """Builds a resolve() stand-in: variants of somedomain get the result, any other name does not exist."""
+
+    def _resolve(qname: str, rdtype: str) -> object:
+        if qname.startswith("somedomain.") is False:
+            raise dns.resolver.NXDOMAIN()
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return _resolve
+
+
 def testAgentAllTldsAgent_whenDomainSeenForFirstTime_emitsAllAllTlds(
     all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
 ):
     """Unittest for emitting all possible TLD for a known domain."""
-    mocker.patch("dns.resolver.Resolver.resolve", return_value=mocker.MagicMock())
+    mocker.patch(
+        "dns.resolver.Resolver.resolve",
+        side_effect=_answer_only_variants(mocker.MagicMock()),
+    )
     msg = message.Message.from_data(
         selector="v3.asset.domain_name", data={"name": "somedomain.com"}
     )
@@ -31,7 +47,10 @@ def testAgentAllTldsAgent_whenTLDHasStart_isNotIncluded(
     all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
 ):
     """Unittest for emitting all possible TLD for a known domain."""
-    mocker.patch("dns.resolver.Resolver.resolve", return_value=mocker.MagicMock())
+    mocker.patch(
+        "dns.resolver.Resolver.resolve",
+        side_effect=_answer_only_variants(mocker.MagicMock()),
+    )
     msg = message.Message.from_data(
         selector="v3.asset.domain_name", data={"name": "somedomain.com"}
     )
@@ -45,7 +64,10 @@ def testAgentAllTldsAgent_whenDomainSeenForASecondTime_emitsNothing(
     all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
 ):
     """Unittest for ensuring a domain is processed only once."""
-    mocker.patch("dns.resolver.Resolver.resolve", return_value=mocker.MagicMock())
+    mocker.patch(
+        "dns.resolver.Resolver.resolve",
+        side_effect=_answer_only_variants(mocker.MagicMock()),
+    )
     msg = message.Message.from_data(
         selector="v3.asset.domain_name", data={"name": "somedomain.com"}
     )
@@ -59,7 +81,10 @@ def testAgentAllTldsAgent_whenAllTheGeneratedMessage_emitsNothingInfinite(
     all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
 ):
     """Unittest for ensuring a domain do not generate non ending TLD combinations."""
-    mocker.patch("dns.resolver.Resolver.resolve", return_value=mocker.MagicMock())
+    mocker.patch(
+        "dns.resolver.Resolver.resolve",
+        side_effect=_answer_only_variants(mocker.MagicMock()),
+    )
     msg = message.Message.from_data(
         selector="v3.asset.domain_name", data={"name": "somedomain.com"}
     )
@@ -125,7 +150,81 @@ def testAgentAllTldsAgent_whenVariantExistsWithoutNsRecords_emitsIt(
     all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
 ):
     """A name that exists without its own NS records (NoAnswer) is not proven unregistered."""
+    mocker.patch(
+        "dns.resolver.Resolver.resolve",
+        side_effect=_answer_only_variants(dns.resolver.NoAnswer()),
+    )
+    msg = message.Message.from_data(
+        selector="v3.asset.domain_name", data={"name": "somedomain.com"}
+    )
+
+    all_tlds_agent.process(msg)
+
+    assert len(agent_mock) > 100
+    assert "somedomain.co" in (a.data.get("name") for a in agent_mock)
+
+
+def testAgentAllTldsAgent_whenTldAnswersAnyNameWithoutNsRecords_emitsNothing(
+    all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
+):
+    """A TLD that answers a random name the same way says nothing about the variant."""
     mocker.patch("dns.resolver.Resolver.resolve", side_effect=dns.resolver.NoAnswer())
+    msg = message.Message.from_data(
+        selector="v3.asset.domain_name", data={"name": "somedomain.com"}
+    )
+
+    all_tlds_agent.process(msg)
+
+    assert len(agent_mock) == 0
+
+
+def testAgentAllTldsAgent_whenTldAnswersAnyNameWithNsRecords_emitsNothing(
+    all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
+):
+    """NS records that a random name also gets do not prove a registration."""
+    mocker.patch("dns.resolver.Resolver.resolve", return_value=mocker.MagicMock())
+    msg = message.Message.from_data(
+        selector="v3.asset.domain_name", data={"name": "somedomain.com"}
+    )
+
+    all_tlds_agent.process(msg)
+
+    assert len(agent_mock) == 0
+
+
+def testAgentAllTldsAgent_whenVariantHasNsRecordsOnWildcardTld_emitsIt(
+    all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
+):
+    """A delegated variant stands out on a TLD whose random names get no NS records."""
+
+    def _resolve(qname: str, rdtype: str) -> object:
+        if qname == "somedomain.co":
+            return mocker.MagicMock()
+        if qname.endswith(".co"):
+            raise dns.resolver.NoAnswer()
+        raise dns.resolver.NXDOMAIN()
+
+    mocker.patch("dns.resolver.Resolver.resolve", side_effect=_resolve)
+    msg = message.Message.from_data(
+        selector="v3.asset.domain_name", data={"name": "somedomain.com"}
+    )
+
+    all_tlds_agent.process(msg)
+
+    assert [a.data.get("name") for a in agent_mock] == ["somedomain.co"]
+
+
+def testAgentAllTldsAgent_whenWildcardProbeTimesOut_emitsTheVariant(
+    all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
+):
+    """A probe that fails says nothing about the TLD, so the variant is kept."""
+
+    def _resolve(qname: str, rdtype: str) -> object:
+        if qname.startswith("somedomain."):
+            return mocker.MagicMock()
+        raise dns.resolver.LifetimeTimeout()
+
+    mocker.patch("dns.resolver.Resolver.resolve", side_effect=_resolve)
     msg = message.Message.from_data(
         selector="v3.asset.domain_name", data={"name": "somedomain.com"}
     )

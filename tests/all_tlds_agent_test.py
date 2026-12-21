@@ -215,6 +215,28 @@ def testAgentAllTldsAgent_whenVariantHasNsRecordsOnWildcardTld_emitsIt(
     assert [a.data.get("name") for a in agent_mock] == ["somedomain.co"]
 
 
+def testAgentAllTldsAgent_whenVariantHasNoNsRecordsOnWildcardDelegatedTld_emitsIt(
+    all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
+):
+    """A variant without NS records on a TLD that delegates random names exists apart from the wildcard."""
+
+    def _resolve(qname: str, rdtype: str) -> object:
+        if qname == "somedomain.co":
+            raise dns.resolver.NoAnswer()
+        if qname.endswith(".co"):
+            return mocker.MagicMock()
+        raise dns.resolver.NXDOMAIN()
+
+    mocker.patch("dns.resolver.Resolver.resolve", side_effect=_resolve)
+    msg = message.Message.from_data(
+        selector="v3.asset.domain_name", data={"name": "somedomain.com"}
+    )
+
+    all_tlds_agent.process(msg)
+
+    assert [a.data.get("name") for a in agent_mock] == ["somedomain.co"]
+
+
 def testAgentAllTldsAgent_whenWildcardProbeTimesOut_emitsTheVariant(
     all_tlds_agent, agent_mock, agent_persist_mock, mocker: plugin.MockerFixture
 ):

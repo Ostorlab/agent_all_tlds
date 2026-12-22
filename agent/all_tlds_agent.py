@@ -1,6 +1,8 @@
 """All TLDs agent implementation"""
 
+import enum
 import logging
+import uuid
 from collections.abc import Iterator
 from concurrent import futures
 
@@ -91,6 +93,17 @@ class AllTldsAgent(agent.Agent, agent_persist_mixin.AgentPersistMixin):
             self.emit("v3.asset.domain_name", {"name": domain_name})
 
 
+@enum.unique
+class _NsState(enum.Enum):
+    """Outcome of an NS query: MISSING is NXDOMAIN, NO_NS an answer without NS records,
+    HAS_NS a delegated name, UNKNOWN a failed query."""
+
+    MISSING = enum.auto()
+    NO_NS = enum.auto()
+    HAS_NS = enum.auto()
+    UNKNOWN = enum.auto()
+
+
 class RegistrationChecker:
     """Checks in DNS whether a domain name is registered."""
 
@@ -105,28 +118,46 @@ class RegistrationChecker:
         self._resolver.lifetime = DNS_QUERY_TIMEOUT_SECONDS
 
     def is_registered(self, domain_name: str) -> bool:
-        """Return False only when DNS says the domain does not exist (NXDOMAIN).
+        """Return False when DNS says the domain does not exist, or cannot tell it from a random name.
+
+        A TLD that answers for a random name makes every variant look registered: there, only a variant
+        whose answer differs from the random name's (NS records or not, or other NS targets) is registered.
 
         Args:
             domain_name: Domain name to check.
 
         Returns:
-            False if the domain does not exist, True otherwise.
+            False if the domain is not registered, True otherwise.
         """
-        try:
-            self._resolver.resolve(qname=domain_name, rdtype="NS")
-        except dns_resolver.NXDOMAIN:
+        name_state, name_targets = self._ns_answer(domain_name, variant=domain_name)
+        if name_state is _NsState.MISSING:
             return False
-        except dns_resolver.NoAnswer:
+        if name_state is _NsState.UNKNOWN:
             return True
+        suffix = domain_name.split(".", 1)[1]
+        random_name_state, random_name_targets = self._ns_answer(
+            f"{uuid.uuid4().hex}.{suffix}", variant=domain_name
+        )
+        if random_name_state in (_NsState.MISSING, _NsState.UNKNOWN):
+            return True
+        return (name_state, name_targets) != (random_name_state, random_name_targets)
+
+    def _ns_answer(self, qname: str, variant: str) -> tuple[_NsState, frozenset[str]]:
+        try:
+            answer = self._resolver.resolve(qname=qname, rdtype="NS")
+        except dns_resolver.NXDOMAIN:
+            return _NsState.MISSING, frozenset()
+        except dns_resolver.NoAnswer:
+            return _NsState.NO_NS, frozenset()
         except dns_exception.DNSException as e:
             logger.warning(
-                "could not check the registration of %s, keeping it: %s",
-                domain_name,
+                "NS query for %s failed, keeping %s: %s",
+                qname,
+                variant,
                 e,
             )
-            return True
-        return True
+            return _NsState.UNKNOWN, frozenset()
+        return _NsState.HAS_NS, frozenset(str(rdata.target).lower() for rdata in answer)
 
 
 def _generate_tlds(tlds) -> Iterator[str]:

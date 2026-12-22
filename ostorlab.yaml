@@ -53,7 +53,7 @@ out_selectors:
 args:
   - name: "dns_resolvers"
     type: "array"
-    description: "DNS resolvers asked whether each TLD variant is registered (NS query); a variant they report as non-existent (NXDOMAIN) is not emitted."
+    description: "DNS resolvers asked whether each TLD variant is registered (NS query); a variant they report as non-existent (NXDOMAIN) is not emitted, nor one whose NS answer matches that of a random name under the same TLD (same NS targets, or the same absence of NS records); a variant whose answer differs from the random name's is kept."
     value: ["8.8.8.8", "1.1.1.1"]
 docker_file_path : Dockerfile
 docker_build_root : .
